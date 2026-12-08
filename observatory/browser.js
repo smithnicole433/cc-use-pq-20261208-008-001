@@ -1,7 +1,7 @@
 import {chromium} from 'playwright-core';
 import {access} from 'node:fs/promises';
 import {openGuide} from '../delivery/http.js';
-import {listServices,timeLabel} from '../domain/community.js';
+import {createCommunity,listServices,timeLabel} from '../domain/community.js';
 import {makeNetwork,eligibleJourney} from '../domain/journey.js';
 import {availableWindows} from '../domain/appointments.js';
 import {observationInit,readObservation,calculateTrace} from './trace.js';
@@ -52,13 +52,7 @@ async function openFeature(page,kind) {
   await visualSettled(page);
 }
 
-async function routeInteraction(page,spec,community,service) {
-  await openFeature(page,'route');
-  await page.locator('#origin').selectOption(spec.from);
-  await page.locator('#mode').selectOption(spec.mode);
-  await page.locator('#calculate-route').click();
-  await visualSettled(page);
-  const route=eligibleJourney(makeNetwork(community.graph),service,{...spec,from:spec.from});
+async function checkRoute(page,spec,route) {
   const result=page.locator('#route-result');
   equal(await result.getAttribute('data-route-status'),route.status,'路线资格');
   if(route.status==='reachable') {
@@ -81,24 +75,90 @@ async function routeInteraction(page,spec,community,service) {
   };
 }
 
-async function timetableInteraction(page,spec,community,service,route) {
-  await openFeature(page,'slots');
-  await page.locator('#people').fill(String(spec.people));
-  await page.locator('#refresh-slots').click();
-  const items=availableWindows(community.windows,service,{
-    ...spec,travelSeconds:route?.status==='reachable'?route.seconds:0,
-  });
+async function routeInteraction(page,spec,community,service) {
+  await openFeature(page,'route');
+  await page.locator('#origin').selectOption(spec.from);
+  await page.locator('#mode').selectOption(spec.mode);
+  await page.locator('#calculate-route').click();
+  await visualSettled(page);
+  const route=eligibleJourney(makeNetwork(community.graph),service,{...spec,from:spec.from});
+  return checkRoute(page,spec,route);
+}
+
+function expectedSlots(spec,service,windows,route) {
+  const reachable=route?.status==='reachable';
+  const items=availableWindows(windows,service,{...spec,travelSeconds:reachable?route.seconds:0});
+  if(route&&!reachable) return items.map(item=>({...item,available:false}));
+  return items;
+}
+
+async function checkSlots(page,spec,service,windows,route,{choose=false}={}) {
+  const travelStatus=!route?'none':route.status==='reachable'?'ready':'unreachable';
+  const feature=page.locator('[data-feature="slots"]');
+  equal(await feature.getAttribute('data-travel'),travelStatus,'路程依据状态');
+  if(travelStatus==='ready') {
+    equal(Number(await feature.getAttribute('data-travel-seconds')),route.seconds,'路程依据秒数');
+  }
+  const items=expectedSlots(spec,service,windows,route);
   const rows=await page.locator('[data-slot]').evaluateAll(items=>items.map(item=>({
     id:item.dataset.slot,available:item.dataset.available==='true',disabled:item.querySelector('button').disabled,
   })));
   equal(rows,items.map(item=>({id:item.id,available:item.available,disabled:!item.available})),'预约时段');
-  const expected=items.find(item=>item.available);
-  if(expected) {
-    await page.locator('[data-choose="'+expected.id+'"]').click();
-    equal(await page.locator('#slot-result').getAttribute('data-selected'),expected.id,'已选时段');
-  } else equal(await page.locator('#slot-result').getAttribute('data-selected'),'','不可办理时段');
+  let selected=null;
+  if(choose) {
+    const expected=items.find(item=>item.available);
+    if(expected) {
+      await page.locator('[data-choose="'+expected.id+'"]').click();
+      equal(await page.locator('#slot-result').getAttribute('data-selected'),expected.id,'已选时段');
+      selected=expected.id;
+    } else equal(await page.locator('#slot-result').getAttribute('data-selected'),'','不可办理时段');
+  } else {
+    equal(await page.locator('#slot-result').getAttribute('data-selected'),'','变更后选择失效');
+  }
+  return {rows,selected};
+}
+
+async function timetableInteraction(page,spec,community,service,route) {
+  await openFeature(page,'slots');
+  await page.locator('#people').fill(String(spec.people));
+  await page.locator('#refresh-slots').click();
+  const result=await checkSlots(page,spec,service,community.windows,route,{choose:true});
   await visualSettled(page);
-  return {rows,selected:expected?.id??null};
+  return result;
+}
+
+async function disruptionInteraction(page,spec,server,service,index) {
+  const number=index+1;
+  const closed=spec.disruptions[index].closedEdges;
+  const active=spec.actions.at(-1);
+  await page.evaluate(name=>performance.mark(name),'disrupt-'+number+'-trigger');
+  const response=await fetch(server.url+'/control/edges',{method:'POST',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify({closed})});
+  if(!response.ok) throw new Error('通道变更控制失败 '+response.status);
+  const graph=createCommunity({closedEdges:closed}).graph;
+  const route=eligibleJourney(makeNetwork(graph),service,{...spec,from:spec.from});
+  if(active==='route') {
+    await page.waitForFunction(()=>
+      document.querySelector('#route-result')?.dataset.refresh==='checking'
+    ).catch(()=>{throw new Error('未观察到路线重新确认状态');});
+    await page.waitForFunction(status=>{
+      const output=document.querySelector('#route-result');
+      return output?.dataset.routeStatus===status&&!output.dataset.refresh;
+    },route.status);
+    const observed=await checkRoute(page,spec,route);
+    return {closed:[...closed],route:observed,slots:null};
+  }
+  const travelStatus=route.status==='reachable'?'ready':'unreachable';
+  await page.waitForFunction(()=>
+    document.querySelector('[data-feature="slots"]')?.dataset.travel==='checking'
+  ).catch(()=>{throw new Error('未观察到时段重新确认状态');});
+  await page.waitForFunction(status=>
+    document.querySelector('[data-feature="slots"]')?.dataset.travel===status
+  ,travelStatus);
+  const slots=await checkSlots(page,spec,service,server.community.windows,route);
+  return {closed:[...closed],
+    route:{status:route.status,seconds:route.seconds,path:route.nodes?.map(item=>item.id)??[]},
+    slots};
 }
 
 async function configure(context,page,spec) {
@@ -166,13 +226,19 @@ export async function examinePage(browser,directory,spec,sample) {
       if(action==='slots') slots=await timetableInteraction(page,spec,server.community,service,route);
       views[action]=await geometry(page);
     }
+    const disruptions=[];
+    for(let index=0;index<spec.disruptions.length;index++) {
+      disruptions.push(await disruptionInteraction(page,spec,server,service,index));
+      views['disrupt-'+(index+1)]=await geometry(page);
+    }
     await visualSettled(page);
     const raw=await page.evaluate(readObservation);
     if(errors.length) throw new Error('浏览器运行错误 '+errors.join(' / '));
     return {
       schema:1,identity:server.manifest.identity,layout:server.manifest.layout,
       name:spec.name,sample,browser:browser.version(),origin:server.url,
-      trace:calculateTrace(raw,server.url,server.manifest,spec.actions),observed:{initial,search,route:route??null,slots:slots??null},
+      trace:calculateTrace(raw,server.url,server.manifest,spec.actions,spec.disruptions.length),
+      observed:{initial,search,route:route??null,slots:slots??null,disruptions},
       views,
       requests:server.requests.map(item=>({
         path:item.path,status:item.status,length:item.length,elapsed:item.ended===null?null:item.ended-item.started,

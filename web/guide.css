@@ -31,4 +31,8 @@ button:disabled {opacity:.45;cursor:default}
 .slot p {font-size:.85rem}
 .slot button[aria-pressed=true] {background:#d7f1de}
 .loading {min-height:3rem}
+.refresh-note {color:#8a5a00;font-weight:600}
+.route-blocked {color:#7a2e2e;font-weight:600}
+#route-result[data-refresh="checking"] .directions,#route-result[data-refresh="checking"] h3 {opacity:.55}
+.travel-note {font-weight:600}
 @media(max-width:600px){.masthead{align-items:start;flex-direction:column;} #filters label{flex:1 0 40%}.floor-map{height:270px}.facility{min-height:180px}}

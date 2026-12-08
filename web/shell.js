@@ -14,7 +14,10 @@ const state={
   criteria:{day:1,minutes:600,category:'',text:'',openOnly:false,accessibleOnly:false},
   service:null,
   feature:null,
+  featureApi:null,
   route:null,
+  routePrefs:{from:'gate',mode:'walk'},
+  graphVersion:null,
   generation:0,
 };
 
@@ -57,9 +60,15 @@ function drawCards() {
   return all;
 }
 
+function travelFromRoute(route) {
+  if (!route) return {status:'none'};
+  return route.status==='reachable'?{status:'ready',seconds:route.seconds}:{status:'unreachable'};
+}
+
 function closeFeature() {
   state.generation++;
   state.feature=null;
+  state.featureApi=null;
   state.service=null;
   state.route=null;
   panel.hidden=true;
@@ -73,6 +82,7 @@ function selectService(id) {
   if (!service) return;
   state.generation++;
   state.feature=null;
+  state.featureApi=null;
   state.service=service;
   state.route=null;
   title.textContent=service.title;
@@ -87,6 +97,7 @@ async function displayFeature(feature) {
   if (!service) return;
   const generation=++state.generation;
   state.feature=feature;
+  state.featureApi=null;
   panel.hidden=false;
   panel.replaceChildren(make('p','正在加载…',{role:'status',class:'loading'}));
   panel.dataset.ready='false';
@@ -98,15 +109,19 @@ async function displayFeature(feature) {
         getJson('/data/graph'),
       ]);
       if (state.generation!==generation) return;
-      module.mountWayfinding(panel,{service,criteria:state.criteria,graph,onCalculated(result){state.route=result;}});
+      state.graphVersion=graph.version;
+      state.featureApi=module.mountWayfinding(panel,{service,criteria:state.criteria,graph,
+        prefs:state.routePrefs,
+        onPrefs(prefs){state.routePrefs=prefs;},
+        onCalculated(result){state.route=result;}});
     } else if (feature==='slots') {
       const [module,windows]=await Promise.all([
         import('./features/timetable.js'),
         getJson('/data/windows/'+encodeURIComponent(service.id)),
       ]);
       if (state.generation!==generation) return;
-      module.mountTimetable(panel,{service,criteria:state.criteria,windows,
-        travelSeconds:state.route?.status==='reachable'?state.route.seconds:null});
+      state.featureApi=module.mountTimetable(panel,{service,criteria:state.criteria,windows,
+        travel:travelFromRoute(state.route)});
     } else throw new Error('未知服务功能');
     panel.dataset.ready='true';
     marker(feature+'-load-end');
@@ -116,6 +131,51 @@ async function displayFeature(feature) {
     alertText(panel,error.message);
     setStatus('加载失败，可重新选择功能');
   }
+}
+
+let updateChain=Promise.resolve();
+
+function queueGraphUpdate(version) {
+  updateChain=updateChain.then(()=>applyGraphUpdate(version)).catch(()=>{});
+}
+
+async function applyGraphUpdate(version) {
+  const feature=state.feature;
+  const api=state.featureApi;
+  if (!feature||!api||version===state.graphVersion) return;
+  const generation=state.generation;
+  marker('graph-update-begin');
+  api.beginUpdate();
+  try {
+    if (feature==='route'||state.route) {
+      const graph=await getJson('/data/graph');
+      if (state.generation!==generation||state.featureApi!==api) return;
+      state.graphVersion=graph.version;
+      if (feature==='route') {
+        api.updateGraph(graph);
+      } else {
+        const {makeNetwork,eligibleJourney}=await import('../domain/journey.js');
+        const route=eligibleJourney(makeNetwork(graph),state.service,{...state.criteria,...state.routePrefs});
+        state.route=route;
+        api.updateTravel(travelFromRoute(route));
+      }
+    } else {
+      state.graphVersion=version;
+    }
+    marker('graph-update-end');
+  } catch(error) {
+    if (state.generation===generation&&state.featureApi===api) setStatus('通道信息更新失败，请稍后重试');
+    marker('graph-update-end');
+  }
+}
+
+function watchUpdates() {
+  const source=new EventSource('/data/updates');
+  source.addEventListener('graph',event=>{
+    try {
+      queueGraphUpdate(JSON.parse(event.data).version);
+    } catch { /* 忽略无法识别的通知 */ }
+  });
 }
 
 filter.addEventListener('submit',event=>{
@@ -154,6 +214,7 @@ async function boot() {
     document.body.dataset.ready='true';
     setStatus('服务信息已载入');
     marker('guide-ready');
+    watchUpdates();
   } catch(error) {
     document.body.dataset.ready='error';
     alertText(list,error.message);

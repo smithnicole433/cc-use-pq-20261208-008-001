@@ -158,3 +158,90 @@ test('matching build comparison requires same results and actual browser configu
   assert.throws(()=>compareBuilds(a,{...b,scenarios:[{...result,browser:'different'}]},[evidence],[evidence]),/浏览器/);
   assert.throws(()=>compareBuilds(a,b,[evidence],[{...evidence,observed:{route:{status:'unreachable'}}}]),/业务结果/);
 });
+
+const updateMarks=[
+  ...marks,
+  {name:'disrupt-1-trigger',time:200},{name:'graph-update-begin',time:206},{name:'graph-update-end',time:240},
+  {name:'disrupt-2-trigger',time:300},{name:'graph-update-begin',time:303},{name:'graph-update-end',time:330},
+];
+const updateSegments=timeSegments(updateMarks,['route','slots'],2);
+const updateRecords=resourceRecords([
+  ...records.map(item=>({url:origin+'/'+item.name,start:item.start,duration:item.duration,
+    transferred:item.transferred,encoded:item.encoded,decoded:item.decoded})),
+  resource('data/graph',210,2000,2300,2000),
+  resource('data/graph',310,2000,2300,2000),
+],origin,manifest,updateSegments);
+function updateSample() {
+  return {
+    identity:'test',layout:'lazy',name:'check',sample:1,browser:'141',
+    observed:{route:{status:'reachable'}},
+    trace:{segments:updateSegments,resources:updateRecords,
+      groups:groupResources(updateRecords,updateSegments.map(item=>item.phase)),
+      blocking:taskMetrics([],updateSegments),cls:.025,navigationBytes:500},
+    requests:[
+      {path:'/data/services',status:200},{path:'/data/graph',status:200},
+      {path:'/data/windows/care',status:200},{path:'/data/graph',status:200},{path:'/data/graph',status:200},
+    ],
+  };
+}
+
+test('disruption phases segment by trigger and update marks in order',()=>{
+  assert.deepEqual(updateSegments.slice(4),[
+    {phase:'disrupt-1',begin:200,end:240,duration:40},
+    {phase:'disrupt-2',begin:300,end:330,duration:30},
+  ]);
+  assert.throws(()=>timeSegments(updateMarks,['route','slots'],3),/缺少标记/);
+  assert.throws(()=>timeSegments(updateMarks.slice(0,-3),['route','slots'],2),/缺少标记/);
+  const early=[...marks,{name:'disrupt-1-trigger',time:100},{name:'graph-update-end',time:150}];
+  assert.throws(()=>timeSegments(early,['route','slots'],1),/顺序/);
+});
+
+test('resource groups and tasks follow scenario-specific update phases',()=>{
+  const groups=groupResources(updateRecords,updateSegments.map(item=>item.phase));
+  assert.equal(groups['disrupt-1'].requests,1);
+  assert.equal(groups['disrupt-1'].dataBytes,2300);
+  assert.deepEqual(groups['disrupt-1'].scriptNames,[]);
+  assert.equal(groups['disrupt-2'].requests,1);
+  assert.equal(groups.home.dataBytes,1200);
+  const totals=taskMetrics([{start:210,duration:80},{start:305,duration:40}],updateSegments);
+  assert.deepEqual(totals['disrupt-1'],{tasks:1,blocking:30,max:80});
+  assert.deepEqual(totals['disrupt-2'],{tasks:1,blocking:0,max:40});
+  assert.throws(()=>groupResources(updateRecords),/阶段/);
+});
+
+test('update boundary rejects script reloads, repeated fetches and directory refreshes',()=>{
+  const original=updateSample();
+  checkFeatureBoundary(original,manifest,['route','slots'],2);
+  const scripted=structuredClone(original);
+  scripted.trace.groups['disrupt-1'].scriptNames.push('code/route.js');
+  assert.throws(()=>checkFeatureBoundary(scripted,manifest,['route','slots'],2),/重新加载了功能脚本/);
+  const repeated=structuredClone(original);
+  repeated.trace.groups['disrupt-1'].requests=2;
+  assert.throws(()=>checkFeatureBoundary(repeated,manifest,['route','slots'],2),/多次数据请求/);
+  const stray=structuredClone(original);
+  stray.trace.resources.push({...stray.trace.resources[0],name:'data/services',phase:'disrupt-1'});
+  assert.throws(()=>checkFeatureBoundary(stray,manifest,['route','slots'],2),/路线以外/);
+  const refreshed=structuredClone(original);
+  refreshed.requests.push({path:'/data/services',status:200});
+  assert.throws(()=>checkFeatureBoundary(refreshed,manifest,['route','slots'],2),/设施目录/);
+  const windowsAgain=structuredClone(original);
+  windowsAgain.requests.push({path:'/data/windows/care',status:200});
+  assert.throws(()=>checkFeatureBoundary(windowsAgain,manifest,['route','slots'],2),/时段数据/);
+  const missing=structuredClone(original);
+  delete missing.trace.groups['disrupt-2'];
+  assert.throws(()=>checkFeatureBoundary(missing,manifest,['route','slots'],2),/变更阶段/);
+});
+
+test('scenario evaluation budgets update phases with the shared disrupt limit',()=>{
+  const spec={name:'check',actions:['route','slots'],samples:1,
+    disruptions:[{closedEdges:['edge-8']},{closedEdges:[]}]};
+  const result=evaluateScenario(spec,[updateSample()],manifest,validateLimits());
+  assert.equal(result.distributions['disrupt-1Ms'].p95,40);
+  assert.equal(result.distributions['disrupt-2Ms'].p95,30);
+  assert.equal(result.checks.find(item=>item.metric==='disrupt-1Ms').limit,3000);
+  assert.equal(result.passed,true);
+  const tight=evaluateScenario(spec,[updateSample()],manifest,validateLimits({disruptMs:10}));
+  assert.equal(tight.passed,false);
+  assert.equal(tight.checks.find(item=>item.metric==='disrupt-1Ms').passed,false);
+  assert.throws(()=>evaluateScenario(spec,[sample()],manifest,validateLimits()),/动作不匹配/);
+});

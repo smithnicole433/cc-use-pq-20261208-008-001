@@ -30,8 +30,22 @@ export function scenario(raw) {
   const closedEdges=raw.closedEdges??[];
   if(!Array.isArray(closedEdges)||new Set(closedEdges).size!==closedEdges.length) throw new Error('无效关闭通道');
   createCommunity({closedEdges});
+  const rawDisruptions=raw.disruptions??[];
+  if(!Array.isArray(rawDisruptions)||rawDisruptions.length>3) throw new Error('无效变更序列');
+  let current=[...closedEdges].sort().join(',');
+  const disruptions=rawDisruptions.map(item=>{
+    if(!item||!Array.isArray(item.closedEdges)||new Set(item.closedEdges).size!==item.closedEdges.length) {
+      throw new Error('无效变更通道');
+    }
+    createCommunity({closedEdges:item.closedEdges});
+    const key=[...item.closedEdges].sort().join(',');
+    if(key===current) throw new Error('变更未改变通道状态');
+    current=key;
+    return {closedEdges:[...item.closedEdges]};
+  });
   return {
     name:raw.name,service,actions:[...actions],day,minutes,mode,from,category,closedEdges:[...closedEdges],
+    disruptions,
     extra:bounded(raw.extra??0,0,500, 'extra'),
     people:bounded(raw.people??1,1,12,'people'),
     samples:bounded(raw.samples??1,1,5,'samples'),
@@ -60,4 +74,8 @@ export const defaultScenarios=[
     cpu:3,latency:65,throughput:3000,windowsDelay:150,samples:1,minutes:620},
   {name:'stair-alternative',service:'care',mode:'stepfree',actions:['route'],closedEdges:['edge-8'],
     graphDelay:100,width:390,height:800,samples:1},
+  {name:'detour-keeps-stepfree',service:'care',mode:'stepfree',from:'parking',minutes:627,
+    disruptions:[{closedEdges:['edge-19']},{closedEdges:[]}],graphDelay:120,samples:1},
+  {name:'lift-outage-blocks-stepfree',service:'care',mode:'stepfree',from:'gate',minutes:600,
+    disruptions:[{closedEdges:['edge-8']},{closedEdges:[]}],graphDelay:120,samples:1},
 ];

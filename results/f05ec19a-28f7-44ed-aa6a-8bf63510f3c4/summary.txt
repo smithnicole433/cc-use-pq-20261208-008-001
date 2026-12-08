@@ -1,0 +1,138 @@
+便民导览发布性能验收
+预算通过
+
+eager 0df07f972866e7b3e452d42464f5212a54a0ea1aa31075c7f085dbe6934961bb
+  PASS initialGzip 8177.000 / 18000
+  PASS allScriptGzip 8177.000 / 35000
+desk-care Chromium 141.0.7390.37
+  PASS homeMs 75.300 / 7000
+  PASS searchMs 0.300 / 1500
+  PASS routeMs 27.500 / 3000
+  PASS slotsMs 24.200 / 3000
+  PASS homeTransfer 10845.000 / 600000
+  PASS blockingMs 0.000 / 1300
+  PASS cls 0.028 / 0.5
+small-meal Chromium 141.0.7390.37
+  PASS homeMs 251.200 / 7000
+  PASS searchMs 0.800 / 1500
+  PASS slotsMs 163.800 / 3000
+  PASS homeTransfer 10845.000 / 600000
+  PASS blockingMs 0.000 / 1300
+  PASS cls 0.470 / 0.5
+stair-alternative Chromium 141.0.7390.37
+  PASS homeMs 73.400 / 7000
+  PASS searchMs 0.200 / 1500
+  PASS routeMs 121.000 / 3000
+  PASS homeTransfer 10845.000 / 600000
+  PASS blockingMs 0.000 / 1300
+  PASS cls 0.146 / 0.5
+detour-keeps-stepfree Chromium 141.0.7390.37
+  PASS homeMs 77.900 / 7000
+  PASS searchMs 0.200 / 1500
+  PASS routeMs 144.000 / 3000
+  PASS slotsMs 22.200 / 3000
+  PASS disrupt-1Ms 145.200 / 3000
+  PASS disrupt-2Ms 130.400 / 3000
+  PASS homeTransfer 10845.000 / 600000
+  PASS blockingMs 0.000 / 1300
+  PASS cls 0.040 / 0.5
+lift-outage-blocks-stepfree Chromium 141.0.7390.37
+  PASS homeMs 80.700 / 7000
+  PASS searchMs 0.300 / 1500
+  PASS routeMs 145.700 / 3000
+  PASS slotsMs 23.200 / 3000
+  PASS disrupt-1Ms 143.300 / 3000
+  PASS disrupt-2Ms 135.300 / 3000
+  PASS homeTransfer 10845.000 / 600000
+  PASS blockingMs 0.000 / 1300
+  PASS cls 0.040 / 0.5
+
+lazy 2083a338c80920c4147cdc6dc9f17f9ef0d5daa9c822fc6451c6ae706e7f5d31
+  PASS initialGzip 3800.000 / 18000
+  PASS allScriptGzip 9866.000 / 35000
+desk-care Chromium 141.0.7390.37
+  PASS homeMs 73.900 / 7000
+  PASS searchMs 0.300 / 1500
+  PASS routeMs 55.200 / 3000
+  PASS slotsMs 30.100 / 3000
+  PASS homeTransfer 7001.000 / 600000
+  PASS blockingMs 0.000 / 1300
+  PASS cls 0.040 / 0.5
+small-meal Chromium 141.0.7390.37
+  PASS homeMs 248.500 / 7000
+  PASS searchMs 0.700 / 1500
+  PASS slotsMs 158.400 / 3000
+  PASS homeTransfer 7001.000 / 600000
+  PASS blockingMs 0.000 / 1300
+  PASS cls 0.470 / 0.5
+stair-alternative Chromium 141.0.7390.37
+  PASS homeMs 72.000 / 7000
+  PASS searchMs 0.300 / 1500
+  PASS routeMs 129.500 / 3000
+  PASS homeTransfer 7001.000 / 600000
+  PASS blockingMs 0.000 / 1300
+  PASS cls 0.146 / 0.5
+detour-keeps-stepfree Chromium 141.0.7390.37
+  PASS homeMs 71.400 / 7000
+  PASS searchMs 0.200 / 1500
+  PASS routeMs 134.400 / 3000
+  PASS slotsMs 28.800 / 3000
+  PASS disrupt-1Ms 132.700 / 3000
+  PASS disrupt-2Ms 135.700 / 3000
+  PASS homeTransfer 7001.000 / 600000
+  PASS blockingMs 0.000 / 1300
+  PASS cls 0.040 / 0.5
+lift-outage-blocks-stepfree Chromium 141.0.7390.37
+  PASS homeMs 72.200 / 7000
+  PASS searchMs 0.400 / 1500
+  PASS routeMs 132.500 / 3000
+  PASS slotsMs 25.000 / 3000
+  PASS disrupt-1Ms 131.400 / 3000
+  PASS disrupt-2Ms 126.700 / 3000
+  PASS homeTransfer 7001.000 / 600000
+  PASS blockingMs 0.000 / 1300
+  PASS cls 0.040 / 0.5
+
+候选减基准，首屏 gzip -4377 字节
+desk-care
+  homeMs -1.400
+  searchMs -0.000
+  routeMs 27.700
+  slotsMs 5.900
+  homeTransfer -3844.000
+  blockingMs 0.000
+  cls 0.012
+small-meal
+  homeMs -2.700
+  searchMs -0.100
+  slotsMs -5.400
+  homeTransfer -3844.000
+  blockingMs 0.000
+  cls 0.000
+stair-alternative
+  homeMs -1.400
+  searchMs 0.100
+  routeMs 8.500
+  homeTransfer -3844.000
+  blockingMs 0.000
+  cls 0.000
+detour-keeps-stepfree
+  homeMs -6.500
+  searchMs -0.000
+  routeMs -9.600
+  slotsMs 6.600
+  disrupt-1Ms -12.500
+  disrupt-2Ms 5.300
+  homeTransfer -3844.000
+  blockingMs 0.000
+  cls 0.000
+lift-outage-blocks-stepfree
+  homeMs -8.500
+  searchMs 0.100
+  routeMs -13.200
+  slotsMs 1.800
+  disrupt-1Ms -11.900
+  disrupt-2Ms -8.600
+  homeTransfer -3844.000
+  blockingMs 0.000
+  cls 0.000

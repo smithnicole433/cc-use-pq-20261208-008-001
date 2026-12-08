@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {checkManifest} from '../delivery/compiler.js';
 import {gateBuild,compareBuilds} from './gate.js';
-import {groupResources,layoutWindows,taskMetrics} from './trace.js';
+import {groupResources,layoutWindows,phaseListFor,taskMetrics} from './trace.js';
 import {scenarioList} from './scenarios.js';
 
 export function reportText(report) {
@@ -57,7 +57,7 @@ export function verifyEvidence(report) {
         }
         if(!Number.isFinite(resource.transferred)||resource.transferred<0) throw new Error('报告资源字节无效');
       }
-      same(trace.groups,groupResources(trace.resources),'报告资源按阶段汇总不一致');
+      same(trace.groups,groupResources(trace.resources,phaseListFor(trace.segments)),'报告资源按阶段汇总不一致');
       same(trace.cls,layoutWindows(trace.rawShifts),'报告布局得分不一致');
       same(trace.blocking,taskMetrics(trace.rawTasks,trace.segments),'报告阻塞时间不一致');
     }

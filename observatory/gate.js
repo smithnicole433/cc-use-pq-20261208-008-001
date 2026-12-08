@@ -7,6 +7,7 @@ export const limits={
   searchMs:1500,
   routeMs:3000,
   slotsMs:3000,
+  disruptMs:3000,
   homeTransfer:600000,
   blockingMs:1300,
   cls:0.5,
@@ -31,11 +32,15 @@ function metric(values) {
   return {count:values.length,min:Math.min(...values),p50:quantile(values,.5),p95:quantile(values,.95),max:Math.max(...values)};
 }
 
-function evaluate(key,value,budgets) {
-  return {metric:key,value,limit:budgets[key],passed:value<=budgets[key]};
+function evaluate(key,value,budgets,budgetKey=key) {
+  return {metric:key,value,limit:budgets[budgetKey],passed:value<=budgets[budgetKey]};
 }
 
-export function checkFeatureBoundary(sample,manifest,actions) {
+export function updatePhases(count) {
+  return Array.from({length:count},(_,index)=>'disrupt-'+(index+1));
+}
+
+export function checkFeatureBoundary(sample,manifest,actions,updates=0) {
   const trace=sample.trace;
   const loaded=new Set(trace.groups.home.scriptNames);
   const expected=staticClosure(manifest,manifest.entrance);
@@ -64,11 +69,29 @@ export function checkFeatureBoundary(sample,manifest,actions) {
   for(const action of ['route','slots'].filter(action=>!actions.includes(action))) {
     if(trace.groups[action].scriptNames.length||trace.groups[action].dataBytes) throw new Error('非选择功能出现请求');
   }
+  for(const phase of updatePhases(updates)) {
+    const group=trace.groups[phase];
+    if(!group) throw new Error('缺少变更阶段 '+phase);
+    if(group.scriptNames.length) throw new Error('变更重新加载了功能脚本');
+    if(group.requests>1) throw new Error('单次变更产生多次数据请求');
+    if(trace.resources.some(item=>item.phase===phase&&item.name!=='data/graph')) {
+      throw new Error('变更请求了路线以外的数据');
+    }
+  }
+  if(updates) {
+    if(sample.requests.filter(request=>request.path==='/data/services').length!==1) {
+      throw new Error('设施目录被重复刷新');
+    }
+    const windows=sample.requests.filter(request=>request.path.startsWith('/data/windows/')).length;
+    if(windows!==(actions.includes('slots')?1:0)) throw new Error('时段数据被重复刷新');
+  }
   const unexpected=sample.requests.filter(request=>![200,204].includes(request.status));
   if(unexpected.length) throw new Error('实验出现未成功请求');
 }
 
 export function evaluateScenario(spec,samples,manifest,budgets) {
+  const updates=spec.disruptions?.length??0;
+  const expectedPhases=['home','search',...spec.actions,...updatePhases(updates)];
   const ids=new Set();
   const versions=new Set();
   for(const sample of samples) {
@@ -79,19 +102,22 @@ export function evaluateScenario(spec,samples,manifest,budgets) {
     ids.add(sample.sample);
     versions.add(sample.browser);
     const phases=sample.trace.segments.map(item=>item.phase);
-    if(JSON.stringify(phases)!==JSON.stringify(['home','search',...spec.actions])) throw new Error('工况动作不匹配');
-    checkFeatureBoundary(sample,manifest,spec.actions);
+    if(JSON.stringify(phases)!==JSON.stringify(expectedPhases)) throw new Error('工况动作不匹配');
+    checkFeatureBoundary(sample,manifest,spec.actions,updates);
   }
   if(ids.size!==spec.samples||versions.size!==1) throw new Error('样本缺失或浏览器版本混用');
   const distributions={};
-  for(const phase of ['home','search',...spec.actions]) {
+  for(const phase of expectedPhases) {
     distributions[phase+'Ms']=metric(samples.map(sample=>sample.trace.segments.find(item=>item.phase===phase).duration));
   }
   distributions.homeTransfer=metric(samples.map(sample=>sample.trace.navigationBytes+sample.trace.groups.home.transferred));
   distributions.blockingMs=metric(samples.map(sample=>Object.values(sample.trace.blocking)
     .reduce((sum,item)=>sum+item.blocking,0)));
   distributions.cls=metric(samples.map(sample=>sample.trace.cls));
-  const checks=Object.entries(distributions).map(([key,value])=>evaluate(key,value.p95,budgets));
+  const checks=Object.entries(distributions).map(([key,value])=>{
+    const budgetKey=/^disrupt-\d+Ms$/.test(key)?'disruptMs':key;
+    return evaluate(key,value.p95,budgets,budgetKey);
+  });
   return {
     spec,browser:[...versions][0],distributions,checks,
     passed:checks.every(item=>item.passed),

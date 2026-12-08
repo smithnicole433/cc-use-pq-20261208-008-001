@@ -15,6 +15,12 @@ const cases=[
   {name:'route-and-slot',service:'care',actions:['route','slots'],mode:'stepfree',people:2},
   {name:'meal-only',service:'canteen',actions:['slots'],minutes:620,people:12,width:390,height:844,textScale:1.4},
   {name:'blocked-route',service:'care',actions:['route'],closedEdges:['edge-8'],mode:'stepfree',graphDelay:90},
+  {name:'detour-update',service:'care',actions:['route','slots'],mode:'stepfree',from:'parking',minutes:627,
+    disruptions:[{closedEdges:['edge-19']},{closedEdges:[]}],graphDelay:120},
+  {name:'outage-update',service:'care',actions:['route','slots'],mode:'stepfree',
+    disruptions:[{closedEdges:['edge-8']},{closedEdges:[]}],graphDelay:120},
+  {name:'route-view-update',service:'care',actions:['route'],mode:'stepfree',
+    disruptions:[{closedEdges:['edge-8']},{closedEdges:[]}],graphDelay:120},
 ];
 before(async()=>{
   directory=await fs.mkdtemp(path.join(os.tmpdir(),'guide-browser-'));
@@ -29,8 +35,8 @@ test('real Chromium verifies feature-specific loading, route success and blocked
   assert.deepEqual(report.results.map(item=>item.assets.layout),['eager','lazy']);
   assert.ok(report.comparison.initialGzipDelta<0);
   const [whole,split]=report.evidence;
-  assert.equal(whole.samples.length,3);
-  assert.equal(split.samples.length,3);
+  assert.equal(whole.samples.length,6);
+  assert.equal(split.samples.length,6);
   const [normal,meal,blocked]=split.samples;
   assert.equal(normal.observed.route.status,'reachable');
   assert.ok(normal.observed.route.path.includes('lift2'));
@@ -59,6 +65,67 @@ test('real Chromium verifies feature-specific loading, route success and blocked
     assert.ok(sample.trace.paints.some(item=>item.name==='first-contentful-paint'));
     assert.ok(sample.requests.every(item=>[200,204].includes(item.status)));
   }
+});
+
+test('detour keeps step-free route reachable but revokes a missed slot, then recovery restores it',()=>{
+  const sample=report.evidence[1].samples.find(item=>item.name==='detour-update');
+  assert.equal(sample.observed.slots.selected,'care-am');
+  const [outage,recovery]=sample.observed.disruptions;
+  assert.deepEqual(outage.closed,['edge-19']);
+  assert.equal(outage.route.status,'reachable');
+  assert.equal(outage.route.seconds,191);
+  assert.deepEqual(outage.route.path,['parking','gate','lobby','hall','lift1','lift2','upper','care']);
+  assert.equal(outage.slots.rows.find(row=>row.id==='care-am').available,false);
+  assert.equal(outage.slots.rows.find(row=>row.id==='care-pm').available,true);
+  assert.equal(outage.slots.selected,null);
+  assert.deepEqual(recovery.closed,[]);
+  assert.equal(recovery.route.seconds,143);
+  assert.equal(recovery.slots.rows.find(row=>row.id==='care-am').available,true);
+  assert.equal(recovery.slots.selected,null);
+  for(const phase of ['disrupt-1','disrupt-2']) {
+    assert.equal(sample.trace.groups[phase].scriptNames.length,0,'更新不重新下载功能脚本');
+    assert.equal(sample.trace.groups[phase].requests,1,'单次变更只产生一次数据请求');
+    assert.ok(sample.trace.groups[phase].dataBytes>0);
+    assert.ok(sample.trace.resources.filter(item=>item.phase===phase).every(item=>item.name==='data/graph'));
+  }
+  assert.ok(sample.trace.segments.find(item=>item.phase==='disrupt-1').duration>=100);
+  assert.equal(sample.requests.filter(item=>item.path==='/data/services').length,1);
+  assert.equal(sample.requests.filter(item=>item.path==='/data/graph').length,3);
+  assert.equal(sample.requests.filter(item=>item.path.startsWith('/data/windows/')).length,1);
+});
+
+test('full step-free outage keeps slots visible without route basis and recovery restores booking',()=>{
+  const sample=report.evidence[1].samples.find(item=>item.name==='outage-update');
+  assert.equal(sample.observed.slots.selected,'care-am');
+  const [outage,recovery]=sample.observed.disruptions;
+  assert.deepEqual(outage.closed,['edge-8']);
+  assert.equal(outage.route.status,'unreachable');
+  assert.equal(outage.route.seconds,null);
+  assert.ok(outage.slots.rows.length>0,'无可行路线时时段信息仍可查看');
+  assert.ok(outage.slots.rows.every(row=>!row.available&&row.disabled),'不可达时时段不能解释为可办理');
+  assert.equal(outage.slots.selected,null);
+  assert.equal(recovery.route.status,'reachable');
+  assert.equal(recovery.route.seconds,145);
+  assert.equal(recovery.slots.rows.find(row=>row.id==='care-am').available,true);
+  for(const phase of ['disrupt-1','disrupt-2']) {
+    assert.equal(sample.trace.groups[phase].scriptNames.length,0);
+    assert.equal(sample.trace.groups[phase].requests,1);
+  }
+});
+
+test('route view reflects outage and recovery without silently switching to stairs',()=>{
+  const sample=report.evidence[1].samples.find(item=>item.name==='route-view-update');
+  assert.equal(sample.observed.route.status,'reachable');
+  assert.ok(sample.observed.route.path.includes('lift2'));
+  const [outage,recovery]=sample.observed.disruptions;
+  assert.equal(outage.route.status,'unreachable');
+  assert.deepEqual(outage.route.path,[],'电梯停运时无台阶路线不可达而非改走楼梯');
+  assert.equal(outage.slots,null);
+  assert.equal(recovery.route.status,'reachable');
+  assert.ok(recovery.route.path.includes('lift2'));
+  assert.ok(!recovery.route.path.includes('stairs2'));
+  assert.equal(sample.observed.slots,null);
+  assert.equal(sample.requests.filter(item=>item.path==='/data/graph').length,3);
 });
 
 test('stored report retains complete data and detects inconsistent figures',async()=>{
@@ -133,6 +200,10 @@ test('actual resident can change filters and choose a new service, route mode, a
     await page.locator('#refresh-slots').click();
     assert.equal(await page.locator('#slot-result').getAttribute('data-selected'),'');
     assert.equal(await page.locator('[data-choose="lunch-a"]').isDisabled(),true);
+    await page.locator('#route-view').click();
+    await page.waitForFunction(()=>document.querySelector('[data-feature="route"]'));
+    assert.equal(await page.locator('#mode').inputValue(),'stepfree','出行方式选择跨服务保留');
+    assert.equal(await page.locator('#origin').inputValue(),'gate','入口选择跨服务保留');
     await page.close();
   } finally {
     await browser.close();

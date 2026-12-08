@@ -4,6 +4,7 @@ import {promises as fs} from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import http from 'node:http';
+import {setTimeout as sleep} from 'node:timers/promises';
 import {brotliDecompressSync,gunzipSync} from 'node:zlib';
 import {compileGuide,loadGuide,checkManifest,assetBudget,digest,featureAssets,staticClosure} from '../delivery/compiler.js';
 import {openGuide} from '../delivery/http.js';
@@ -17,7 +18,7 @@ before(async()=>{
 });
 after(async()=>fs.rm(dir,{recursive:true,force:true}));
 
-function request(url,headers={},method='GET') {
+function request(url,headers={},method='GET',body) {
   return new Promise((resolve,reject)=>{
     const req=http.request(url,{headers,method},response=>{
       const chunks=[];
@@ -26,8 +27,40 @@ function request(url,headers={},method='GET') {
       response.on('error',reject);
     });
     req.on('error',reject);
-    req.end();
+    req.end(body);
   });
+}
+
+function openStream(url) {
+  return new Promise((resolve,reject)=>{
+    const req=http.get(url,response=>{
+      if(response.statusCode!==200) {
+        reject(new Error('更新流状态 '+response.statusCode));
+        return;
+      }
+      response.setEncoding('utf8');
+      let buffer='';
+      const events=[];
+      response.on('data',chunk=>{
+        buffer+=chunk;
+        const parts=buffer.split('\n\n');
+        buffer=parts.pop();
+        for(const part of parts) {
+          if(part.startsWith('event: graph')) events.push(part);
+        }
+      });
+      resolve({events,close:()=>response.destroy()});
+    });
+    req.on('error',reject);
+  });
+}
+
+async function waitEvents(stream,count) {
+  const deadline=Date.now()+3000;
+  while(stream.events.length<count) {
+    if(Date.now()>deadline) throw new Error('等待通道变更通知超时');
+    await sleep(10);
+  }
 }
 
 test('real feature build has distinct script identity and accounts for shared dependencies',async()=>{
@@ -135,6 +168,49 @@ test('directory graph and slots honour independent service contracts and measure
   await assert.rejects(openGuide(path.join(dir,'lazy'),{graphDelay:-1}),/延迟/);
 });
 
+test('channel outage and recovery are simulated within one session and pushed to clients',async()=>{
+  const server=await openGuide(path.join(dir,'lazy'));
+  try {
+    const before=JSON.parse((await request(server.url+'/data/graph')).body);
+    assert.equal(before.version,'demo-1:');
+    assert.equal(before.edges.length,22);
+    const stream=await openStream(server.url+'/data/updates');
+    const post=body=>request(server.url+'/control/edges',{'Content-Type':'application/json'},'POST',JSON.stringify(body));
+    try {
+      const outage=await post({closed:['edge-8']});
+      assert.equal(outage.status,200);
+      assert.deepEqual(JSON.parse(outage.body.toString()),{version:'demo-1:edge-8',changed:true});
+      await waitEvents(stream,1);
+      assert.match(stream.events[0],/"demo-1:edge-8"/);
+      const during=JSON.parse((await request(server.url+'/data/graph')).body);
+      assert.equal(during.version,'demo-1:edge-8');
+      assert.equal(during.edges.length,21);
+      assert.ok(!during.edges.some(edge=>edge.id==='edge-8'));
+      const noop=await post({closed:['edge-8']});
+      assert.equal(JSON.parse(noop.body.toString()).changed,false);
+      await sleep(120);
+      assert.equal(stream.events.length,1);
+      const restore=await post({closed:[]});
+      assert.equal(JSON.parse(restore.body.toString()).changed,true);
+      await waitEvents(stream,2);
+      assert.match(stream.events[1],/"demo-1:"/);
+      const restored=JSON.parse((await request(server.url+'/data/graph')).body);
+      assert.equal(restored.edges.length,22);
+      const invalid=await post({closed:['missing']});
+      assert.equal(invalid.status,400);
+      const duplicated=await post({closed:['edge-8','edge-8']});
+      assert.equal(duplicated.status,400);
+      const wrongMethod=await request(server.url+'/control/edges');
+      assert.equal(wrongMethod.status,405);
+      assert.ok(server.requests.every(record=>!record.path.startsWith('/control/')&&record.path!=='/data/updates'));
+    } finally {
+      stream.close();
+    }
+  } finally {
+    await server.stop();
+  }
+});
+
 test('scenario validation specifies real browser bounds with ordered features',()=>{
   const spec=scenario({name:'meal',service:'canteen',actions:['slots']});
   assert.equal(spec.day,1);
@@ -153,4 +229,10 @@ test('scenario validation specifies real browser bounds with ordered features',(
   assert.throws(()=>scenario({...spec,closedEdges:['edge-8','edge-8']}),/关闭通道/);
   assert.throws(()=>scenarioList([spec,spec]),/重复/);
   assert.throws(()=>scenarioList([]),/数量/);
+  const changing=scenario({name:'outage',disruptions:[{closedEdges:['edge-8']},{closedEdges:[]}]});
+  assert.deepEqual(changing.disruptions,[{closedEdges:['edge-8']},{closedEdges:[]}]);
+  assert.throws(()=>scenario({name:'x1',disruptions:[{closedEdges:['edge-8']},{closedEdges:['edge-8']}]}),/未改变/);
+  assert.throws(()=>scenario({name:'x2',disruptions:[{closedEdges:['edge-8','edge-8']}]}),/变更通道/);
+  assert.throws(()=>scenario({name:'x3',disruptions:[{closedEdges:['missing']}]}),/未知通道/);
+  assert.throws(()=>scenario({name:'x4',disruptions:[{closedEdges:['edge-8']},{closedEdges:[]},{closedEdges:['edge-8']},{closedEdges:[]}]}),/变更序列/);
 });

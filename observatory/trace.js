@@ -46,7 +46,13 @@ function markEntry(marks,name,pick='first') {
   return positive(pick==='last'?found.at(-1).time:found[0].time,name);
 }
 
-export function timeSegments(marks,actions) {
+function markAt(marks,name,index) {
+  const found=marks.filter(mark=>mark.name===name);
+  if(found.length<=index) throw new Error('缺少标记 '+name);
+  return positive(found[index].time,name);
+}
+
+export function timeSegments(marks,actions,updates=0) {
   const start=markEntry(marks,'guide-ready');
   const steps=[{phase:'home',begin:0,end:start,duration:start}];
   const sequence=[['search','search-begin','search-end'],
@@ -57,6 +63,13 @@ export function timeSegments(marks,actions) {
     const end=markEntry(marks,endName);
     if(begin<previous||end<begin) throw new Error('操作标记顺序错误');
     steps.push({phase,begin,end,duration:end-begin});
+    previous=end;
+  }
+  for(let index=1;index<=updates;index++) {
+    const begin=markEntry(marks,'disrupt-'+index+'-trigger');
+    const end=markAt(marks,'graph-update-end',index-1);
+    if(begin<previous||end<begin) throw new Error('操作标记顺序错误');
+    steps.push({phase:'disrupt-'+index,begin,end,duration:end-begin});
     previous=end;
   }
   return steps;
@@ -113,8 +126,12 @@ export function resourceRecords(raw,origin,manifest,segments) {
   });
 }
 
-export function groupResources(resources) {
-  const groups=Object.fromEntries(phases.map(phase=>[phase,{
+export function phaseListFor(segments) {
+  return [...new Set([...phases,...segments.map(step=>step.phase)])];
+}
+
+export function groupResources(resources,phaseList=phases) {
+  const groups=Object.fromEntries(phaseList.map(phase=>[phase,{
     transferred:0,scriptBytes:0,dataBytes:0,scriptNames:[],requests:0,cacheHits:0,
   }]));
   for(const item of resources) {
@@ -132,7 +149,7 @@ export function groupResources(resources) {
 }
 
 export function taskMetrics(entries,segments) {
-  const totals=Object.fromEntries(phases.map(phase=>[phase,{tasks:0,blocking:0,max:0}]));
+  const totals=Object.fromEntries(segments.map(step=>[step.phase,{tasks:0,blocking:0,max:0}]));
   for(const item of entries) {
     const group=totals[phaseAt(item.start,segments)];
     const duration=positive(item.duration,'task.duration');
@@ -143,18 +160,19 @@ export function taskMetrics(entries,segments) {
   return totals;
 }
 
-export function calculateTrace(raw,origin,manifest,actions) {
-  const segments=timeSegments(raw.marks,actions);
+export function calculateTrace(raw,origin,manifest,actions,updates=0) {
+  const segments=timeSegments(raw.marks,actions,updates);
   const resources=resourceRecords(raw.resources,origin,manifest,segments);
+  const phaseList=phaseListFor(segments);
   const observations=raw.observation;
   const largest=observations.largest.map(item=>positive(item.start,'largest'));
   const paints=observations.paints.map(item=>({name:item.name,time:positive(item.start,'paint')}));
   const fcp=paints.find(item=>item.name==='first-contentful-paint')?.time??null;
-  const stageShifts=Object.fromEntries(phases.map(phase=>[
+  const stageShifts=Object.fromEntries(phaseList.map(phase=>[
     phase,layoutWindows(observations.shifts.filter(item=>phaseAt(item.start,segments)===phase)),
   ]));
   return {
-    segments,resources,groups:groupResources(resources),
+    segments,resources,groups:groupResources(resources,phaseList),
     blocking:taskMetrics(observations.tasks,segments),
     cls:layoutWindows(observations.shifts),
     stageShifts,

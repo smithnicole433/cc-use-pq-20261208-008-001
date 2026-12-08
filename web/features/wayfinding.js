@@ -25,12 +25,15 @@ function drawMap(container,network,route) {
 function presentRoute(result,map,output,network) {
   output.replaceChildren();
   map.replaceChildren();
+  delete output.dataset.refresh;
   output.dataset.routeStatus=result.status;
   output.dataset.service=result.service;
   if (result.status!=='reachable') {
     output.dataset.seconds='';
     delete output.dataset.path;
-    output.append(make('p',result.status==='inaccessible'?'该服务没有无台阶入口。':'当前条件没有可行路线。',{role:'status'}));
+    output.append(make('p',result.status==='inaccessible'
+      ?'该服务没有无台阶入口。'
+      :'当前通道暂时不可达，恢复后将自动更新。',{role:'status',class:'route-blocked'}));
     return;
   }
   output.dataset.seconds=String(result.seconds);
@@ -50,13 +53,13 @@ function presentRoute(result,map,output,network) {
   drawMap(map,network,result);
 }
 
-export function mountWayfinding(container,{service,criteria,graph,onCalculated}) {
-  const network=makeNetwork(graph);
+export function mountWayfinding(container,{service,criteria,graph,prefs,onPrefs,onCalculated}) {
+  let network=makeNetwork(graph);
   const root=make('section','',{class:'feature route-feature','data-feature':'route'});
   root.append(serviceHeader(service));
   const form=make('form','',{class:'inline-form'});
-  const origin=select(entrances,'origin','gate');
-  const mode=select([{value:'walk',label:'步行'},{value:'stepfree',label:'无台阶'}],'mode','walk');
+  const origin=select(entrances,'origin',prefs.from);
+  const mode=select([{value:'walk',label:'步行'},{value:'stepfree',label:'无台阶'}],'mode',prefs.mode);
   const submit=button('规划路线','calculate-route');
   form.append(field('出发入口',origin),field('出行模式',mode),submit);
   const output=make('div','',{id:'route-result','aria-live':'polite'});
@@ -69,8 +72,24 @@ export function mountWayfinding(container,{service,criteria,graph,onCalculated})
     onCalculated(result);
     marker('route-calc-end');
   }
+  function changed() {
+    onPrefs({from:origin.value,mode:mode.value});
+    calculate();
+  }
+  origin.addEventListener('change',changed);
+  mode.addEventListener('change',changed);
   submit.addEventListener('click',calculate);
   form.addEventListener('submit',event=>{event.preventDefault();calculate();});
   container.replaceChildren(root);
   calculate();
+  return {
+    beginUpdate() {
+      output.dataset.refresh='checking';
+      output.prepend(make('p','正在重新确认路线…',{class:'refresh-note',role:'status'}));
+    },
+    updateGraph(graph) {
+      network=makeNetwork(graph);
+      calculate();
+    },
+  };
 }

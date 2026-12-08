@@ -48,10 +48,38 @@ function replyAsset(request,response,record,manifest,compression) {
   send(response,200,body,headers);
 }
 
+function readBody(request,limit=4096) {
+  return new Promise((resolve,reject)=>{
+    const chunks=[];
+    let size=0;
+    request.on('data',chunk=>{
+      size+=chunk.length;
+      if(size>limit) {
+        reject(new Error('请求体过大'));
+        request.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    request.on('end',()=>resolve(Buffer.concat(chunks).toString('utf8')));
+    request.on('error',reject);
+  });
+}
+
 export async function openGuide(directory,options={}) {
   const manifest=await loadGuide(directory);
-  const community=createCommunity({extra:options.extra??0,closedEdges:options.closedEdges??[]});
-  verifyWindows(community.windows,community.services);
+  const base=createCommunity({extra:options.extra??0});
+  verifyWindows(base.windows,base.services);
+  const closed=new Set(options.closedEdges??[]);
+  for(const id of closed) {
+    if(!base.graph.edges.some(edge=>edge.id===id)) throw new Error('未知通道 '+id);
+  }
+  const currentGraph=()=>({
+    version:'demo-1:'+[...closed].sort().join(','),
+    nodes:structuredClone(base.graph.nodes),
+    edges:base.graph.edges.filter(edge=>!closed.has(edge.id)).map(edge=>({...edge})),
+  });
+  const community={version:base.version,services:base.services,windows:base.windows,graph:currentGraph()};
   const services=new Map(community.services.map(service=>[service.id,service]));
   const assets=new Map();
   const delays={services:options.servicesDelay??0,graph:options.graphDelay??0,windows:options.windowsDelay??0};
@@ -63,11 +91,17 @@ export async function openGuide(directory,options={}) {
     assets.set('/'+name,{info,identity:body,gzip:gzipSync(body),br:brotliCompressSync(body)});
   }
   const requests=[];
+  const streams=new Set();
   const sockets=new Set();
+  const notifyGraph=()=>{
+    const payload='event: graph\ndata: '+JSON.stringify({version:currentGraph().version})+'\n\n';
+    for(const stream of streams) stream.write(payload);
+  };
   const server=createServer(async(request,response)=>{
     const url=new URL(request.url,'http://127.0.0.1');
+    const silent=url.pathname==='/data/updates'||url.pathname.startsWith('/control/');
     const trace={path:url.pathname,started:performance.now(),ended:null,status:null,length:null};
-    requests.push(trace);
+    if(!silent) requests.push(trace);
     response.once('finish',()=>{
       trace.status=response.statusCode;
       trace.ended=performance.now();
@@ -80,6 +114,40 @@ export async function openGuide(directory,options={}) {
       }
     });
     try {
+      if(url.pathname==='/data/updates') {
+        if(request.method!=='GET') {
+          sendJson(response,405,{message:'仅支持读取'});
+          return;
+        }
+        response.writeHead(200,{
+          'Content-Type':'text/event-stream; charset=utf-8',
+          'Cache-Control':'no-store',
+          'X-Guide-Identity':manifest.identity,
+        });
+        response.write('retry: 800\n\n');
+        streams.add(response);
+        response.once('close',()=>streams.delete(response));
+        return;
+      }
+      if(url.pathname==='/control/edges') {
+        if(request.method!=='POST') {
+          sendJson(response,405,{message:'变更控制仅支持 POST'});
+          return;
+        }
+        const body=JSON.parse(await readBody(request));
+        if(!body||!Array.isArray(body.closed)||new Set(body.closed).size!==body.closed.length||
+            body.closed.some(id=>!base.graph.edges.some(edge=>edge.id===id))) {
+          sendJson(response,400,{message:'变更通道无效'});
+          return;
+        }
+        const next=new Set(body.closed);
+        const changed=next.size!==closed.size||[...next].some(id=>!closed.has(id));
+        closed.clear();
+        for(const id of next) closed.add(id);
+        if(changed) notifyGraph();
+        sendJson(response,200,{version:currentGraph().version,changed});
+        return;
+      }
       if(request.method!=='GET') {
         sendJson(response,405,{message:'仅支持读取'});
         return;
@@ -91,7 +159,7 @@ export async function openGuide(directory,options={}) {
       }
       if(url.pathname==='/data/graph') {
         if(delays.graph) await sleep(delays.graph);
-        sendJson(response,200,community.graph);
+        sendJson(response,200,currentGraph());
         return;
       }
       if(url.pathname.startsWith('/data/windows/')) {

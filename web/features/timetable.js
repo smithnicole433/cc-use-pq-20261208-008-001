@@ -20,7 +20,7 @@ function renderList(parent,items,chosen) {
   if (!items.length) parent.append(make('p','当天没有预约时段。'));
 }
 
-export function mountTimetable(container,{service,criteria,windows,travelSeconds}) {
+export function mountTimetable(container,{service,criteria,windows,travel}) {
   const root=make('section','',{class:'feature timetable-feature','data-feature':'slots'});
   root.append(serviceHeader(service));
   const people=make('input','',{type:'number',id:'people',min:1,max:12,value:1});
@@ -28,16 +28,31 @@ export function mountTimetable(container,{service,criteria,windows,travelSeconds
   controls.append(field('人数',people),button('查看可办理时段','refresh-slots'));
   const list=make('div','',{id:'slots','aria-live':'polite'});
   const result=make('div','',{id:'slot-result',role:'status'});
-  const info=make('p',travelSeconds===null?'尚未规划路线':('按已规划路程 '+Math.ceil(travelSeconds/60)+' 分钟估算到达'));
+  const info=make('p','',{class:'travel-note'});
   root.append(info,controls,result,list);
   let chosen=null;
   let items=[];
+  let current=travel;
   function refresh() {
     marker('slots-update-begin');
     try {
-      items=availableWindows(windows,service,{...criteria,people:Number(people.value),travelSeconds:travelSeconds??0});
+      const blocked=current.status==='checking'||current.status==='unreachable';
+      const basis=current.status==='ready'?current.seconds:0;
+      items=availableWindows(windows,service,{...criteria,people:Number(people.value),travelSeconds:basis});
+      if (blocked) {
+        items=items.map(item=>({...item,available:false,waitSeconds:null,
+          reason:current.status==='checking'?'路线确认中':'路线不可达'}));
+      }
       if (!items.some(item=>item.id===chosen&&item.available)) chosen=null;
-      result.textContent=nextWindow(items)?'最近可办理：'+nextWindow(items).period:'当前没有可办理时段';
+      root.dataset.travel=current.status;
+      root.dataset.travelSeconds=current.status==='ready'?String(current.seconds):'';
+      info.textContent=current.status==='ready'?'按已规划路程 '+Math.ceil(current.seconds/60)+' 分钟估算到达':
+        current.status==='checking'?'路线重新确认中，时段暂不可选择':
+        current.status==='unreachable'?'当前无可行路线，时段未按路线确认抵达':
+        '尚未规划路线';
+      if (current.status==='checking') result.textContent='路线重新确认中…';
+      else if (current.status==='unreachable') result.textContent='路线暂时不可达，时段仅供参考';
+      else result.textContent=nextWindow(items)?'最近可办理：'+nextWindow(items).period:'当前没有可办理时段';
       result.dataset.selected=chosen??'';
       renderList(list,items,chosen);
     } catch (error) {
@@ -66,4 +81,14 @@ export function mountTimetable(container,{service,criteria,windows,travelSeconds
   });
   container.replaceChildren(root);
   refresh();
+  return {
+    beginUpdate() {
+      current={status:'checking'};
+      refresh();
+    },
+    updateTravel(next) {
+      current=next;
+      refresh();
+    },
+  };
 }
